@@ -73,6 +73,7 @@ import { handleDaCardWorldApiRoutes } from "./routes/dacardworld-routes.js";
 import { handleEbayOAuthRoutes } from "./routes/ebay-oauth-routes.js";
 import { handleListingImportApiRoutes } from "./routes/listing-import-routes.js";
 import { handleNonCardApiRoutes } from "./routes/non-card-routes.js";
+import { handleCrosslistApiRoutes } from "./routes/crosslist-routes.js";
 import { getPresaleIntel, hasPresaleIntelConfig } from "./services/presale-intel.js";
 import {
   isAuthenticated,
@@ -2689,6 +2690,11 @@ export async function handler(req, res) {
     if (handled) return;
   }
 
+  if (pathname.startsWith("/api/crosslist/")) {
+    const handled = await handleCrosslistApiRoutes(req, res, { pathname, url });
+    if (handled) return;
+  }
+
   // Read-only view of the standalone presale-intelligence database. It is a
   // separate service with its own lifecycle, so this never throws into the
   // request — getPresaleIntel returns an {error} payload the tab renders.
@@ -3829,10 +3835,17 @@ export async function handler(req, res) {
       const oldId = String(result.oldListingId);
       const newId = String(result.newListingId);
       const newUrl = `https://www.ebay.com/itm/${newId}`;
+      // A relisted listing is for sale again. Say so here instead of leaving
+      // it to normalizeState(): a card or offer that was marked sold (a
+      // cancelled order, or ended as sold elsewhere by mistake) would
+      // otherwise stay sold while live on eBay. The sale's own fields
+      // (soldAt, soldListingId...) stay as history of the earlier listing.
       for (const card of state.cardItems || []) {
         if (String(card.listingId || "") !== oldId) continue;
         card.listingId = newId;
         card.listingUrl = newUrl;
+        card.status = "listed";
+        card.publishState = "published";
         card.publishedAt = nowIso();
         card.updatedAt = nowIso();
       }
@@ -3840,6 +3853,10 @@ export async function handler(req, res) {
         if (String(offer.listingId || "") !== oldId) continue;
         offer.listingId = newId;
         offer.listingUrl = newUrl;
+        if (offer.status === "sold" || offer.publishState === "sold") {
+          offer.status = "published";
+          offer.publishState = "published";
+        }
         offer.publishedAt = nowIso();
         offer.updatedAt = nowIso();
       }
@@ -4382,6 +4399,9 @@ export async function handler(req, res) {
       const fixedCardIds = [];
       const movedCardIds = [];
       for (const card of state.cardItems) {
+        // A sold card still has its listingUrl; it is not a listing to
+        // reconcile back to "listed".
+        if (card.status === "sold" || card.publishState === "sold") continue;
         const offers = state.offers.filter((offer) => offer.cardItemId === card.id);
         const publishedOffer = getPublishedOfferForCard(card, offers);
         const isPublishedCard = isCardPublished(card, offers);

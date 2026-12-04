@@ -1376,8 +1376,14 @@ export async function processBatch(batchId) {
       const batch = state.batches.find((entry) => entry.id === batchId);
       if (!batch) throw new Error(`Batch not found: ${batchId}`);
       const refreshed = state.cardItems.filter((item) => item.batchId === batchId);
-      const allReady = refreshed.every((item) =>
-        item.status === "priced" || item.status === "ready" || item.status === "listed",
+      // "sold" counts as ready: a sold card was listed, and it is skipped by
+      // batch processing, so it must not drag its batch back to needs_review.
+      const allReady = refreshed.every(
+        (item) =>
+          item.status === "priced" ||
+          item.status === "ready" ||
+          item.status === "listed" ||
+          item.status === "sold",
       );
       batch.status = processingError ? "needs_review" : allReady ? "ready_to_publish" : "needs_review";
       batch.updatedAt = nowIso();

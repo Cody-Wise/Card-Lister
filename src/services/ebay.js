@@ -2019,6 +2019,23 @@ async function fetchTradingActiveListings({ pageSize = 200, maxPages = 10 } = {}
   return listings;
 }
 
+// Full detail for one live listing (description, every picture, condition,
+// item specifics), which GetMyeBaySelling does not carry. Returns the raw
+// GetItem XML; src/services/crosslist.js parses it. Read-only.
+export async function fetchEbayItemXml(listingId) {
+  const id = String(listingId || "").trim();
+  if (!/^\d{9,15}$/.test(id)) throw new Error("A numeric eBay listing ID is required");
+  await ebayConfigReady.catch(() => {});
+  if (!hasEbayUserToken()) throw new Error("eBay is not connected");
+  const xmlBody = `<?xml version="1.0" encoding="utf-8"?>
+<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ItemID>${xmlEscape(id)}</ItemID>
+  <DetailLevel>ReturnAll</DetailLevel>
+  <IncludeItemSpecifics>true</IncludeItemSpecifics>
+</GetItemRequest>`;
+  return requestTradingEbay("GetItem", xmlBody);
+}
+
 export async function fetchEbayActiveListings({
   offers = [],
   marketplaceId = null,
@@ -2636,6 +2653,65 @@ export async function relistEbayListing({ listingId, sku = null } = {}) {
     throw new Error("Relist succeeded ending the item but RelistFixedPriceItem returned no new ItemID — the listing is currently ENDED");
   }
   return { oldListingId: String(listingId), newListingId: String(newListingId), via: "trading" };
+}
+
+// eBay's wording when asked to end something that is no longer live.
+// Kept narrow on purpose: a loose match would report a still-live listing as
+// ended.
+export const ALREADY_ENDED_PATTERN = /already (been )?(closed|ended)/i;
+
+// Ends a live listing for good: the item is gone (sold somewhere else), so
+// unlike relistEbayListing nothing is published again. Same two paths, for
+// the same reason: an Inventory-API listing is ended by withdrawing its offer
+// (the unpublished offer and inventory item stay behind, which is harmless);
+// anything else goes through Trading EndFixedPriceItem.
+// `dryRun` only reports which path would be taken and changes nothing.
+// Returns { listingId, via, offerId, alreadyEnded }.
+export async function endEbayListing({ listingId, sku = null, dryRun = false } = {}) {
+  const id = String(listingId || "").trim();
+  if (!/^\d{9,15}$/.test(id)) throw new Error("A numeric eBay listing ID is required");
+  await ebayConfigReady.catch(() => {});
+  if (!hasEbayUserToken()) throw new Error("eBay is not connected");
+
+  let restOffer = null;
+  if (sku) {
+    const payload = await requestEbay(
+      `/sell/inventory/v1/offer?${new URLSearchParams({
+        sku: String(sku),
+        marketplace_id: getConfig().marketplaceId || "EBAY_US",
+      }).toString()}`,
+    ).catch(() => null);
+    const offers = Array.isArray(payload?.offers) ? payload.offers : [];
+    restOffer = offers.find((o) => String(o?.listing?.listingId || "") === id) || null;
+  }
+
+  const via = restOffer?.offerId ? "rest" : "trading";
+  const offerId = restOffer?.offerId ? String(restOffer.offerId) : null;
+  if (dryRun) return { listingId: id, via, offerId, alreadyEnded: false, dryRun: true };
+
+  try {
+    if (via === "rest") {
+      await requestEbay(`/sell/inventory/v1/offer/${encodeURIComponent(offerId)}/withdraw`, {
+        method: "POST",
+      });
+    } else {
+      await requestTradingEbay(
+        "EndFixedPriceItem",
+        `<?xml version="1.0" encoding="utf-8"?>
+<EndFixedPriceItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ItemID>${xmlEscape(id)}</ItemID>
+  <EndingReason>NotAvailable</EndingReason>
+</EndFixedPriceItemRequest>`,
+      );
+    }
+  } catch (error) {
+    // Ending twice (a double click, or it sold on eBay a moment ago) is not a
+    // failure from the caller's point of view: the listing is not live.
+    if (!ALREADY_ENDED_PATTERN.test(String(error?.message || ""))) throw error;
+    return { listingId: id, via, offerId, alreadyEnded: true };
+  }
+  console.log("=== LISTING ENDED ===", id, via, offerId || "");
+  return { listingId: id, via, offerId, alreadyEnded: false };
 }
 
 async function publishLiveOffers(offers) {

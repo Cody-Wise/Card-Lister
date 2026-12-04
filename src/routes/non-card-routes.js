@@ -87,6 +87,14 @@ async function loadNonCardListings({ force = false } = {}) {
     cache = {
       fetchedAt: Date.now(),
       nonCard: nonCard.map(toRow),
+      // Every active listing, tagged by kind, for the cross-listing helper.
+      // Kept on this same snapshot so that helper is not one more caller of
+      // GetMyeBaySelling.
+      all: [
+        ...card.map((listing) => ({ ...toRow(listing), kind: "card" })),
+        ...nonCard.map((listing) => ({ ...toRow(listing), kind: "other" })),
+        ...unclassified.map((listing) => ({ ...toRow(listing), kind: "unclassified" })),
+      ],
       cardCount: card.length,
       unclassifiedCount: unclassified.length,
       totalActive: listings.length,
@@ -95,6 +103,52 @@ async function loadNonCardListings({ force = false } = {}) {
   } finally {
     fetchInProgress = false;
   }
+}
+
+// The whole account's active listings (cards and non-cards) from the shared
+// snapshot above. `force` asks eBay again, but never more often than
+// `minRefreshMs`, so a refresh button elsewhere cannot burn the daily quota.
+export async function loadActiveListingRows({ force = false, minRefreshMs = 2 * 60 * 1000 } = {}) {
+  const tooSoon = cache && Date.now() - cache.fetchedAt < minRefreshMs;
+  const snapshot = await loadNonCardListings({ force: force && !tooSoon });
+  return {
+    listings: snapshot.all || [],
+    totalActive: snapshot.totalActive,
+    fetchedAt: snapshot.fetchedAt,
+    cached: snapshot.cached,
+  };
+}
+
+// Write new prices into the snapshot after they have been changed on eBay.
+// `changes` is [{ listingId, newPrice }].
+export function patchSnapshotPrices(changes = []) {
+  if (!cache) return 0;
+  const priceById = new Map(changes.map((change) => [String(change.listingId), Number(change.newPrice)]));
+  let patched = 0;
+  for (const list of [cache.all || [], cache.nonCard || []]) {
+    for (const row of list) {
+      const price = priceById.get(row.listingId);
+      if (!Number.isFinite(price)) continue;
+      row.currentPrice = price;
+      patched += 1;
+    }
+  }
+  return patched;
+}
+
+// Drop one listing from the snapshot after it has been ended on eBay, so both
+// panels stop showing it without spending another GetMyeBaySelling pull.
+export function removeListingFromSnapshot(listingId) {
+  if (!cache) return false;
+  const id = String(listingId || "");
+  const row = (cache.all || []).find((entry) => entry.listingId === id);
+  if (!row) return false;
+  cache.all = cache.all.filter((entry) => entry.listingId !== id);
+  cache.nonCard = cache.nonCard.filter((entry) => entry.listingId !== id);
+  if (row.kind === "card") cache.cardCount = Math.max(0, cache.cardCount - 1);
+  if (row.kind === "unclassified") cache.unclassifiedCount = Math.max(0, cache.unclassifiedCount - 1);
+  cache.totalActive = Math.max(0, cache.totalActive - 1);
+  return true;
 }
 
 function parseAdjustment(body = {}) {

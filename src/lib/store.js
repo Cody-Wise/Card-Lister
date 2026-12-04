@@ -8,6 +8,7 @@ import {
   mapKeys,
   hasSupabaseConfig,
 } from "./supabase.js";
+import { normalizeState } from "./state-normalize.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const dataDir = path.join(rootDir, "data");
@@ -37,52 +38,6 @@ const emptyState = () => ({
   auditEvents: [],
   gradingItems: [],
 });
-
-function isPublishedOffer(offer) {
-  if (!offer) return false;
-  return (
-    offer.status === "published" ||
-    offer.status === "active" ||
-    offer.status === "listed" ||
-    Boolean(offer.listingUrl)
-  );
-}
-
-function normalizeState(state) {
-  const offersByCardId = new Map();
-  for (const offer of state.offers || []) {
-    if (!offer?.cardItemId) continue;
-    const bucket = offersByCardId.get(offer.cardItemId) || [];
-    bucket.push(offer);
-    offersByCardId.set(offer.cardItemId, bucket);
-  }
-
-  for (const cardItem of state.cardItems || []) {
-    const offers = offersByCardId.get(cardItem?.id) || [];
-    const publishedOffer = offers.find(isPublishedOffer) || null;
-    const isPublished =
-      cardItem?.publishState === "published" ||
-      cardItem?.status === "listed" ||
-      Boolean(cardItem?.listingUrl) ||
-      Boolean(publishedOffer);
-
-    if (!isPublished) continue;
-
-    cardItem.status = "listed";
-    cardItem.publishState = "published";
-    if (!cardItem.listingId && publishedOffer?.listingId) {
-      cardItem.listingId = publishedOffer.listingId;
-    }
-    if (!cardItem.listingUrl && publishedOffer?.listingUrl) {
-      cardItem.listingUrl = publishedOffer.listingUrl;
-    }
-    if (!cardItem.publishedAt && publishedOffer?.publishedAt) {
-      cardItem.publishedAt = publishedOffer.publishedAt;
-    }
-  }
-
-  return state;
-}
 
 function stateHasData(state) {
   return Boolean(
